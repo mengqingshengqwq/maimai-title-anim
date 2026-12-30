@@ -58,6 +58,24 @@
   }
   #hud button:hover { background: rgba(255, 255, 255, 0.26); }
   #hud input[type=range] { width: 140px; accent-color: #ff4fa8; }
+  #soundBtn {
+    position: fixed;
+    left: 14px;
+    bottom: 14px;
+    background: rgba(15, 16, 26, 0.72);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    padding: 7px 14px;
+    color: #fff;
+    font-size: 13px;
+    cursor: pointer;
+    z-index: 22;
+    transition: opacity 0.2s ease, background 0.2s ease;
+  }
+  #soundBtn:hover { background: rgba(255, 79, 168, 0.82); }
+  #soundBtn.playing { opacity: 0.35; padding: 6px 11px; font-size: 12px; }
+  #soundBtn.playing:hover { opacity: 1; }
   #loading {
     position: fixed;
     inset: 0;
@@ -79,6 +97,7 @@
   <canvas id="c" width="1080" height="1920"></canvas>
 </div>
 <div id="loading">正在加载素材…</div>
+<button id="soundBtn" title="点击开启/静音音频 (快捷键 M)">🔊 点击开启声音</button>
 <div id="hud">
   <button id="btnPlay">暂停</button>
   <button id="btnReset">重置</button>
@@ -95,6 +114,9 @@
   // =========================================================================
   const SPR = 'assets/sprites/';
   const TEX = 'assets/textures/';
+  const AUDIO_BGM_SOURCES = ['assets/audio/JINGLE_TITLE_LOOP.ogg', 'assets/audio/JINGLE_TITLE_LOOP.m4a'];
+  const AUDIO_VOICE_SRC   = 'assets/audio/VO_000003_3.mp3';
+  const BGM_LOOP_DURATION = 27.428583; // exact 16 bars @ 140.000 BPM (1,316,572 samples @ 48kHz)
 
   const ASSET_PATHS = {
     // Common BG & Grid
@@ -1706,6 +1728,193 @@
   const scrubber = document.getElementById('scrubber');
   const timeLabel = document.getElementById('timeLabel');
   const loading = document.getElementById('loading');
+  const soundBtn = document.getElementById('soundBtn');
+
+  // Dual-track gapless audio engine:
+  //   - Over HTTP/HTTPS (GitHub Pages): uses Web Audio API AudioBufferSourceNode with exact
+  //     sample-accurate loopStart=0, loopEnd=27.428583s (zero-millisecond gap in every browser!).
+  //   - Over file:// (where fetch is blocked by CORS): falls back to <audio loop> using zero-padding WAV/OGG.
+  const canUseWebAudioFetch = (location.protocol === 'http:' || location.protocol === 'https:') &&
+    typeof (window.AudioContext || window.webkitAudioContext) === 'function';
+
+  // Pick first browser-playable BGM source for <audio> / Web Audio
+  function pickBgmUrl() {
+    const probe = document.createElement('audio');
+    for (const u of AUDIO_BGM_SOURCES) {
+      if (u.endsWith('.ogg') && probe.canPlayType('audio/ogg; codecs="vorbis"')) return u;
+      if (u.endsWith('.m4a') && probe.canPlayType('audio/mp4; codecs="mp4a.40.2"')) return u;
+      if (u.endsWith('.wav') && probe.canPlayType('audio/wav')) return u;
+    }
+    return AUDIO_BGM_SOURCES[0];
+  }
+  const BGM_URL = pickBgmUrl();
+
+  const bgmAudio = new Audio(BGM_URL);
+  bgmAudio.loop = true;
+  bgmAudio.preload = 'auto';
+  bgmAudio.volume = 0.52;
+
+  const voiceAudio = new Audio(AUDIO_VOICE_SRC);
+  voiceAudio.loop = false;
+  voiceAudio.preload = 'auto';
+  voiceAudio.volume = 1.0;
+
+  let waCtx = null;
+  let waGain = null;
+  let waBuffer = null;
+  let waSource = null;
+  let waLoading = false;
+
+  async function ensureWebAudioBuffer() {
+    if (!canUseWebAudioFetch || waBuffer || waLoading) return waBuffer;
+    waLoading = true;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!waCtx) {
+        waCtx = new AC();
+        waGain = waCtx.createGain();
+        waGain.gain.value = 0.52;
+        waGain.connect(waCtx.destination);
+      }
+      const resp = await fetch(BGM_URL);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const arr = await resp.arrayBuffer();
+      waBuffer = await waCtx.decodeAudioData(arr);
+    } catch (_) {
+      waBuffer = null;
+    } finally {
+      waLoading = false;
+    }
+    return waBuffer;
+  }
+
+  function stopWaBgm() {
+    if (waSource) {
+      try { waSource.stop(); } catch (_) {}
+      try { waSource.disconnect(); } catch (_) {}
+      waSource = null;
+    }
+  }
+
+  function startWaBgmAt(offsetSec) {
+    if (!waCtx || !waBuffer || !waGain) return false;
+    stopWaBgm();
+    const loopDur = Math.min(BGM_LOOP_DURATION, waBuffer.duration);
+    const off = ((offsetSec % loopDur) + loopDur) % loopDur;
+    const src = waCtx.createBufferSource();
+    src.buffer = waBuffer;
+    src.loop = true;
+    src.loopStart = 0;
+    src.loopEnd = loopDur;
+    src.connect(waGain);
+    src.start(0, off);
+    waSource = src;
+    return true;
+  }
+
+  let audioEnabled = false;
+  let audioMuted = false;
+
+  function updateSoundBtn() {
+    if (!audioEnabled) {
+      soundBtn.textContent = '🔊 点击开启声音';
+      soundBtn.classList.remove('playing');
+    } else if (audioMuted) {
+      soundBtn.textContent = '🔇 已静音 (M)';
+      soundBtn.classList.add('playing');
+    } else {
+      soundBtn.textContent = '🔊 音效已开启 (M)';
+      soundBtn.classList.add('playing');
+    }
+  }
+
+  function syncBgmToSimTime() {
+    if (waCtx && waBuffer && waSource) {
+      if (!paused && !audioMuted && audioEnabled) startWaBgmAt(simTime);
+      return;
+    }
+    const dur = bgmAudio.duration || BGM_LOOP_DURATION;
+    if (Number.isFinite(dur) && dur > 0) {
+      const target = ((simTime % dur) + dur) % dur;
+      if (Math.abs(bgmAudio.currentTime - target) > 0.15) {
+        try { bgmAudio.currentTime = target; } catch (_) {}
+      }
+    }
+  }
+
+  function playVoiceOnce() {
+    try { voiceAudio.currentTime = 0; } catch (_) {}
+    voiceAudio.play().catch(() => {});
+  }
+
+  function startAudio(playVoice) {
+    if (paused || audioMuted) return;
+    if (canUseWebAudioFetch) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!waCtx) {
+        waCtx = new AC();
+        waGain = waCtx.createGain();
+        waGain.gain.value = 0.52;
+        waGain.connect(waCtx.destination);
+      }
+      waCtx.resume().then(async () => {
+        if (waCtx.state !== 'running') {
+          audioEnabled = false;
+          updateSoundBtn();
+          return;
+        }
+        audioEnabled = true;
+        updateSoundBtn();
+        if (playVoice) playVoiceOnce();
+        const buf = await ensureWebAudioBuffer();
+        if (buf && !paused && !audioMuted) {
+          bgmAudio.pause();
+          startWaBgmAt(simTime);
+        } else if (!paused && !audioMuted) {
+          syncBgmToSimTime();
+          bgmAudio.play().catch(() => {});
+        }
+      }).catch(() => {
+        audioEnabled = false;
+        updateSoundBtn();
+      });
+      return;
+    }
+    // file:// path: direct zero-padding WAV/OGG <audio loop>
+    syncBgmToSimTime();
+    const p = bgmAudio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        audioEnabled = true;
+        updateSoundBtn();
+        if (playVoice) playVoiceOnce();
+      }).catch(() => {
+        audioEnabled = false;
+        updateSoundBtn();
+      });
+    }
+  }
+
+  function pauseAllAudio() {
+    stopWaBgm();
+    bgmAudio.pause();
+    voiceAudio.pause();
+  }
+
+  function setMuted(m) {
+    audioMuted = m;
+    bgmAudio.muted = m;
+    voiceAudio.muted = m;
+    if (waGain) waGain.gain.value = m ? 0 : 0.52;
+    if (!m && !paused) {
+      if (!audioEnabled) startAudio(true);
+      else if (waCtx && waBuffer) startWaBgmAt(simTime);
+      else { syncBgmToSimTime(); bgmAudio.play().catch(() => {}); }
+    } else if (m) {
+      pauseAllAudio();
+    }
+    updateSoundBtn();
+  }
 
   let paused = false;
   let simTime = 0;
@@ -1714,7 +1923,10 @@
   // Support URL query ?t=3.5&paused=1 for frame-accurate inspection/verification
   const params = new URLSearchParams(location.search);
   if (params.has('t')) simTime = parseFloat(params.get('t')) || 0;
-  if (params.get('paused') === '1') paused = true;
+  if (params.get('paused') === '1') {
+    paused = true;
+    soundBtn.style.display = 'none';
+  }
 
   function renderAt(t) {
     ctx.fillStyle = '#000';
@@ -1745,28 +1957,69 @@
   function setPaused(p) {
     paused = p;
     btnPlay.textContent = paused ? '继续' : '暂停';
-    if (!paused && !rafId) {
-      lastNow = 0;
-      rafId = requestAnimationFrame(tick);
+    if (paused) {
+      pauseAllAudio();
+    } else {
+      if (audioEnabled && !audioMuted) {
+        if (waCtx && waBuffer) startWaBgmAt(simTime);
+        else { syncBgmToSimTime(); bgmAudio.play().catch(() => {}); }
+      }
+      if (!rafId) {
+        lastNow = 0;
+        rafId = requestAnimationFrame(tick);
+      }
     }
   }
 
-  btnPlay.addEventListener('click', () => setPaused(!paused));
-  btnReset.addEventListener('click', () => {
+  function resetAll() {
     simTime = 0;
     renderAt(0);
+    if (audioEnabled && !audioMuted && !paused) {
+      if (waCtx && waBuffer) {
+        startWaBgmAt(0);
+      } else {
+        try { bgmAudio.currentTime = 0; } catch (_) {}
+        bgmAudio.play().catch(() => {});
+      }
+      playVoiceOnce();
+    }
+  }
+
+  soundBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!audioEnabled) {
+      audioMuted = false;
+      bgmAudio.muted = false;
+      voiceAudio.muted = false;
+      startAudio(true);
+    } else {
+      setMuted(!audioMuted);
+    }
   });
+  // Clicking canvas unlocks audio automatically on first interaction if browser blocked autoplay
+  canvas.addEventListener('click', () => {
+    if (!audioEnabled && !paused) {
+      audioMuted = false;
+      startAudio(true);
+    }
+  });
+
+  btnPlay.addEventListener('click', () => setPaused(!paused));
+  btnReset.addEventListener('click', resetAll);
   scrubber.addEventListener('input', () => {
     simTime = parseFloat(scrubber.value) || 0;
     renderAt(simTime);
+    if (audioEnabled && !audioMuted) syncBgmToSimTime();
   });
   document.addEventListener('keydown', (e) => {
     if (e.code === 'Space') {
       e.preventDefault();
       setPaused(!paused);
     } else if (e.code === 'KeyR') {
-      simTime = 0;
-      renderAt(0);
+      resetAll();
+    } else if (e.code === 'KeyM') {
+      if (!audioEnabled) startAudio(true);
+      else setMuted(!audioMuted);
     } else if (e.code === 'KeyH') {
       hud.classList.toggle('visible');
     }
@@ -1775,7 +2028,11 @@
   loadAllAssets().then(() => {
     loading.style.display = 'none';
     renderAt(simTime);
-    if (!paused) rafId = requestAnimationFrame(tick);
+    updateSoundBtn();
+    if (!paused) {
+      rafId = requestAnimationFrame(tick);
+      startAudio(true);
+    }
   });
 })();
 </script>
