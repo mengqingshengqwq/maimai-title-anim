@@ -1,0 +1,1783 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>舞萌DX 2027 (SDGB 1.60) — 双屏待机动画</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+    user-select: none;
+  }
+  #stage {
+    position: relative;
+    height: 100vh;
+    width: calc(100vh * 1080 / 1920);
+    max-width: 100vw;
+    max-height: calc(100vw * 1920 / 1080);
+    background: #000;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #hud {
+    position: fixed;
+    right: 14px;
+    bottom: 14px;
+    background: rgba(15, 16, 26, 0.78);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    padding: 8px 12px;
+    color: #fff;
+    font-size: 12px;
+    display: none;
+    align-items: center;
+    gap: 10px;
+    z-index: 20;
+  }
+  #hud.visible { display: flex; }
+  #hud button {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 6px;
+    padding: 3px 9px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  #hud button:hover { background: rgba(255, 255, 255, 0.26); }
+  #hud input[type=range] { width: 140px; accent-color: #ff4fa8; }
+  #loading {
+    position: fixed;
+    inset: 0;
+    background: #000;
+    color: rgba(255, 255, 255, 0.8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    letter-spacing: 0.08em;
+    z-index: 30;
+    transition: opacity 0.25s ease;
+  }
+  #loading.hide { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1080" height="1920"></canvas>
+</div>
+<div id="loading">正在加载素材…</div>
+<div id="hud">
+  <button id="btnPlay">暂停</button>
+  <button id="btnReset">重置</button>
+  <input id="scrubber" type="range" min="0" max="17.13" step="0.01" value="0">
+  <span id="timeLabel">0.00s</span>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. ASSET REGISTRY (all paths relative to D:\SDGB1.60\extracted\)
+  // =========================================================================
+  const SPR = 'assets/sprites/';
+  const TEX = 'assets/textures/';
+
+  const ASSET_PATHS = {
+    // Common BG & Grid
+    bgPink:       SPR + 'UI_CMN_BG_bg_00.png',
+    gridMain:     SPR + 'UI_CMN_BG_grid_00_0.png',
+    gridSub:      SPR + 'UI_CMN_BG_grid_00_1.png',
+    // Wavy organic blobs (white, lime, pink, sky-blue)
+    obWhite0:     SPR + 'UI_CMN_BG_ob_00_0.png',
+    obWhite1:     SPR + 'UI_CMN_BG_ob_00_1.png',
+    obLime0:      SPR + 'UI_CMN_BG_ob_01_0.png',
+    obLime1:      SPR + 'UI_CMN_BG_ob_01_1.png',
+    obPink0:      SPR + 'UI_CMN_BG_ob_02_0.png',
+    obPink1:      SPR + 'UI_CMN_BG_ob_02_1.png',
+    obBlue0:      SPR + 'UI_CMN_BG_ob_03_0.png',
+    obBlue1:      SPR + 'UI_CMN_BG_ob_03_1.png',
+    // Iridescent polygon edge strips
+    noiseA0:      SPR + 'UI_CMN_BG_outob_noise_a_00.png',
+    noiseA1:      SPR + 'UI_CMN_BG_outob_noise_a_01.png',
+    noiseB0:      SPR + 'UI_CMN_BG_outob_noise_b_00.png',
+    noiseB1:      SPR + 'UI_CMN_BG_outob_noise_b_01.png',
+    noiseC0:      SPR + 'UI_CMN_BG_outob_noise_c_00.png',
+    noiseC1:      SPR + 'UI_CMN_BG_outob_noise_c_01.png',
+    // Rising digital pixel / star-chevron vertical strips
+    dgob0:        SPR + 'UI_CMN_BG_dgob_00.png',
+    dgob1:        SPR + 'UI_CMN_BG_dgob_01.png',
+    dgob2:        SPR + 'UI_CMN_BG_dgob_02.png',
+    dgob3:        SPR + 'UI_CMN_BG_dgob_03.png',
+    dgob4:        SPR + 'UI_CMN_BG_dgob_04.png',
+    dgob5:        SPR + 'UI_CMN_BG_dgob_05.png',
+    // Orbital comet streaks & sparkles
+    trc00:        SPR + 'UI_CMN_BG_trc_00.png',
+    bgSparkle:    SPR + 'UI_CMN_BG_Effect.png',
+    bgGlow:       SPR + 'UI_CMN_BG_EFF_03.png',
+    // Characters 160 (body + 4 blink frames + orbital rings + holo pad + ear ring)
+    c1Body:       SPR + 'UI_ADV_Img_chara160_01_01.png',
+    c1Eye0:       SPR + 'UI_ADV_Img_chara160_01_02.png',
+    c1Eye1:       SPR + 'UI_ADV_Img_chara160_01_03.png',
+    c1Eye2:       SPR + 'UI_ADV_Img_chara160_01_04.png',
+    c1Eye3:       SPR + 'UI_ADV_Img_chara160_01_05.png',
+    c1OrbFront:   SPR + 'UI_ADV_Img_chara160_01_06.png',
+    c1OrbBack:    SPR + 'UI_ADV_Img_chara160_01_07.png',
+    c1Holo:       SPR + 'UI_ADV_Img_chara160_01_08.png',
+    c1EarRing:    SPR + 'UI_ADV_Img_chara160_01_09.png',
+    c2Body:       SPR + 'UI_ADV_Img_chara160_02_01.png',
+    c2Eye0:       SPR + 'UI_ADV_Img_chara160_02_02.png',
+    c2Eye1:       SPR + 'UI_ADV_Img_chara160_02_03.png',
+    c2Eye2:       SPR + 'UI_ADV_Img_chara160_02_04.png',
+    c2Eye3:       SPR + 'UI_ADV_Img_chara160_02_05.png',
+    c2OrbFront:   SPR + 'UI_ADV_Img_chara160_02_06.png',
+    c2OrbBack:    SPR + 'UI_ADV_Img_chara160_02_07.png',
+    c2Holo:       SPR + 'UI_ADV_Img_chara160_02_08.png',
+    c2EarRing:    SPR + 'UI_ADV_Img_chara160_02_09.png',
+    // Logo & Lower UI
+    logoMain:     SPR + 'UI_ADV_Logo_P_base_01.png',
+    logoGlow:     SPR + 'UI_ADV_Logo_P_base_02.png',
+    infoBase:     SPR + 'UI_CMN_InfoBase_02.png',
+    btn0:         SPR + 'UI_CMN_Img_ButtonInfo_00.png',
+    btn1:         SPR + 'UI_CMN_Img_ButtonInfo_01.png',
+    btn2:         SPR + 'UI_CMN_Img_ButtonInfo_02.png',
+    emoney:       SPR + 'UI_CMN_Emoney_01.png',
+    license:      SPR + 'UI_ADV_Img_LicenseText.png',
+    netOn:        SPR + 'On.png',
+    // 3D prop textures & mascot references
+    texPadkun:    TEX + 'tex_padkun.png',
+    padFaceOpen:  TEX + 'tex_padkun_face_00.png',
+    padFaceShut:  TEX + 'tex_padkun_face_01.png',
+    texMilk:      TEX + 'tex_gyunyubin.png',
+    texObject:    TEX + 'tex_object.png',
+    texSlideA:    TEX + 'tex_slide_a.png',
+    texTapA:      TEX + 'tex_tap_a.png',
+    texTapB:      TEX + 'tex_tap_b.png',
+    texBukuroA:   TEX + 'tex_bukuro_a.png',
+    texBukuroB:   TEX + 'tex_bukuro_b.png',
+    gloveBlue2D:  SPR + 'UI_CRD_Enty_CharaB_01.png',
+    glovePink2D:  SPR + 'UI_CRD_Enty_CharaC_01.png',
+  };
+
+  // Also load UI_CMN_BG_circle_00..29 (30-frame orbital streak sequence)
+  for (let i = 0; i < 30; i++) {
+    const nn = String(i).padStart(2, '0');
+    ASSET_PATHS['bgCirc' + nn] = SPR + `UI_CMN_BG_circle_${nn}.png`;
+  }
+
+  const IMG = {};
+  let loadedCount = 0;
+  const totalCount = Object.keys(ASSET_PATHS).length;
+
+  function loadAllAssets() {
+    return new Promise((resolve) => {
+      for (const [key, src] of Object.entries(ASSET_PATHS)) {
+        const im = new Image();
+        im.onload = im.onerror = () => {
+          IMG[key] = im;
+          loadedCount++;
+          if (loadedCount >= totalCount) resolve();
+        };
+        im.src = src;
+      }
+    });
+  }
+
+  // =========================================================================
+  // 2. MEASURED KEYFRAME DATA (extracted frame-by-frame from 120fps reference)
+  // =========================================================================
+  const K_BOT = 1080 / 607.5; // crop -> 1080 scale factor
+
+  // 2a. Pad-kun 10.000s choreography: [t_sec, cx_1080, cy_450, roll_deg, h_box_450]
+  const PADKUN_10S = [
+    [0.00, 555.2, 189.2,  1.57, 283.0],
+    [0.25, 550.2, 180.2,  1.05, 291.8],
+    [0.50, 542.6, 170.2,  0.42, 289.6],
+    [0.75, 549.9, 173.0,  0.22, 291.8],
+    [1.00, 543.1, 169.8, -0.10, 295.3],
+    [1.25, 540.4, 164.8, -0.07, 291.8],
+    [1.50, 538.3, 164.3, -0.08, 284.8],
+    [1.75, 536.4, 159.6, -0.08, 275.1],
+    [2.00, 537.9, 163.2, -0.12, 277.7],
+    [2.25, 540.6, 168.7, -0.01, 291.8],
+    [2.50, 541.2, 189.1, -0.08, 293.6],
+    [2.75, 542.3, 202.6, -0.51, 285.6],
+    [3.00, 536.3, 169.5, -2.94, 291.8],
+    [3.25, 539.3, 178.0, -2.19, 290.5],
+    [3.50, 545.3, 165.4,  3.41, 290.9],
+    [3.75, 545.7, 166.6,  2.35, 292.2],
+    [4.00, 545.2, 198.3, -0.09, 293.6],
+    [4.25, 545.3, 189.5, -0.12, 290.0],
+    [4.50, 541.8, 188.9,  0.03, 293.6],
+    [4.75, 537.7, 185.9,  0.11, 291.8],
+    [5.00, 539.1, 185.6, -0.07, 293.6],
+    [5.25, 539.5, 175.2, -0.04, 293.6],
+    [5.50, 540.4, 173.1, -0.06, 288.3],
+    [5.75, 543.7, 173.7,  0.04, 293.6],
+    [6.00, 541.5, 174.0,  0.05, 293.6],
+    [6.25, 529.0, 170.2, -0.77, 290.0],
+    [6.50, 520.5, 174.1, -1.08, 289.2],
+    [6.75, 518.6, 184.0, -3.37, 282.1],
+    [7.00, 513.9, 190.2, -3.58, 273.8],
+    [7.25, 514.8, 188.4, -3.50, 277.7],
+    [7.50, 517.0, 187.7, -3.60, 284.8],
+    [7.75, 522.1, 177.9, -2.38, 289.2],
+    [8.00, 525.6, 169.8, -1.02, 291.8],
+    [8.25, 534.7, 177.0,  0.03, 293.6],
+    [8.50, 548.3, 176.0,  0.29, 293.6],
+    [8.75, 550.2, 167.7,  0.91, 291.8],
+    [9.00, 554.6, 176.3,  1.10, 288.3],
+    [9.25, 559.7, 186.5,  1.84, 282.1],
+    [9.50, 565.9, 189.1,  1.47, 274.2],
+    [9.75, 563.6, 188.1,  1.51, 273.3],
+  ];
+  // Pad-kun closed-eye blink intervals within 10.000s cycle
+  const PADKUN_BLINKS = [
+    [0.00, 0.14],
+    [3.88, 4.18],
+    [6.66, 7.10],
+    [8.90, 9.16],
+    [9.86, 10.00],
+  ];
+
+  // 2b. Bottom screen 8.000s character & holo pad curves (0.1s step, 80 samples, crop px)
+  const C1_DY_8S = [0,-1,-1,-2,-3,-4,-4,-5,-6,-6,-7,-7,-7,-6,-6,-5,-4,-3,-3,-2,-1,0,0,0,1,1,0,0,-1,-2,-2,-3,-4,-5,-5,-6,-6,-7,-7,-6,-6,-5,-5,-4,-3,-2,-2,-1,0,0,1,1,1,0,0,-1,-2,-3,-3,-4,-5,-6,-6,-6,-7,-7,-6,-6,-5,-5,-4,-3,-2,-1,-1,0,0,1,1,0];
+  const C2_DY_8S = [0,0,0,-1,-1,-1,-2,-2,-3,-3,-4,-4,-5,-5,-6,-6,-7,-7,-7,-7,-7,-7,-7,-7,-7,-6,-6,-6,-5,-5,-5,-4,-4,-3,-3,-3,-2,-2,-1,-1,-1,-1,0,0,0,0,0,0,-1,-1,-2,-2,-3,-4,-4,-5,-6,-6,-7,-7,-7,-7,-7,-7,-6,-5,-4,-4,-3,-3,-2,-2,-1,-1,-1,0,0,0,0,0];
+  const H1_DY_8S = [0,-1,-2,-3,-5,-6,-7,-8,-9,-10,-10,-9,-9,-8,-7,-6,-4,-3,-2,-1,0,1,2,2,2,1,1,0,-1,-3,-4,-5,-7,-8,-9,-9,-10,-10,-9,-9,-8,-7,-5,-4,-3,-2,0,1,1,2,2,2,1,1,0,-1,-2,-4,-5,-6,-7,-8,-9,-10,-10,-10,-9,-8,-7,-6,-4,-3,-2,0,1,1,2,2,2,1];
+  const H2_DY_8S = [0,0,0,0,-1,-1,-2,-3,-4,-5,-6,-7,-8,-9,-10,-11,-12,-12,-13,-14,-14,-14,-14,-14,-14,-14,-13,-13,-12,-11,-10,-10,-9,-8,-7,-6,-5,-4,-3,-3,-2,-1,-1,0,0,0,0,0,0,-1,-1,-2,-2,-3,-3,-4,-5,-5,-6,-6,-7,-7,-7,-7,-7,-7,-7,-7,-6,-6,-5,-5,-4,-3,-2,-2,-1,-1,0,0];
+
+  // Exact blink center times within 8.000s cycle
+  const C1_BLINK_CENTERS = [0.133, 3.533, 5.117, 7.367];
+  const C2_BLINK_CENTERS = [2.017, 2.817, 5.000];
+
+  // Helper: periodic Catmull-Rom / cubic interpolation on uniform array
+  function samplePeriodic(arr, t, period) {
+    const n = arr.length;
+    const u = (((t % period) + period) % period) / period * n;
+    const i1 = Math.floor(u) % n;
+    const f = u - Math.floor(u);
+    const i0 = (i1 - 1 + n) % n;
+    const i2 = (i1 + 1) % n;
+    const i3 = (i1 + 2) % n;
+    const p0 = arr[i0], p1 = arr[i1], p2 = arr[i2], p3 = arr[i3];
+    const f2 = f * f, f3 = f2 * f;
+    return 0.5 * (
+      (2 * p1) +
+      (-p0 + p2) * f +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * f2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * f3
+    );
+  }
+
+  function samplePadkun(t) {
+    const arr = PADKUN_10S;
+    const n = arr.length;
+    const period = 10.0;
+    const u = (((t % period) + period) % period) / period * n;
+    const i1 = Math.floor(u) % n;
+    const f = u - Math.floor(u);
+    const i0 = (i1 - 1 + n) % n;
+    const i2 = (i1 + 1) % n;
+    const i3 = (i1 + 2) % n;
+    const cr = (col) => {
+      const p0 = arr[i0][col], p1 = arr[i1][col], p2 = arr[i2][col], p3 = arr[i3][col];
+      const f2 = f * f, f3 = f2 * f;
+      return 0.5 * ((2*p1) + (-p0+p2)*f + (2*p0-5*p1+4*p2-p3)*f2 + (-p0+3*p1-3*p2+p3)*f3);
+    };
+    const tm = ((t % period) + period) % period;
+    let blink = false;
+    for (const [a, b] of PADKUN_BLINKS) {
+      if (tm >= a && tm <= b) { blink = true; break; }
+    }
+    return {
+      cx: cr(1),
+      cy: cr(2) + 28, // screen center is ~28px below bezel centroid
+      roll: cr(3) * Math.PI / 180,
+      scaleY: Math.max(0.88, Math.min(1.06, cr(4) / 290.0)),
+      blink,
+    };
+  }
+
+  function getCharaEyeFrame(t, centers) {
+    const tm = ((t % 8.0) + 8.0) % 8.0;
+    for (const c of centers) {
+      let dt = Math.abs(tm - c);
+      if (dt > 4.0) dt = 8.0 - dt;
+      if (dt < 0.032) return 3; // fully closed
+      if (dt < 0.062) return 2; // half closed
+      if (dt < 0.092) return 1; // slight squint
+    }
+    return 0; // open
+  }
+
+  // Helper: smooth piecewise-linear / cubic waypoint evaluator for non-looping scripted trajectories
+  function evalWaypoints(wps, t) {
+    if (t < wps[0][0] || t > wps[wps.length - 1][0]) return null;
+    let i = 0;
+    while (i < wps.length - 2 && t > wps[i + 1][0]) i++;
+    const p1 = wps[i], p2 = wps[i + 1];
+    const p0 = wps[Math.max(0, i - 1)];
+    const p3 = wps[Math.min(wps.length - 1, i + 2)];
+    const span = Math.max(1e-5, p2[0] - p1[0]);
+    const f = Math.max(0, Math.min(1, (t - p1[0]) / span));
+    const f2 = f * f, f3 = f2 * f;
+    const interp = (idx) => {
+      const v0 = p0[idx], v1 = p1[idx], v2 = p2[idx], v3 = p3[idx];
+      return 0.5 * ((2*v1) + (-v0+v2)*f + (2*v0-5*v1+4*v2-v3)*f2 + (-v0+3*v1-3*v2+v3)*f3);
+    };
+    return {
+      x: interp(1),
+      y: interp(2),
+      s: interp(3),
+      rx: interp(4),
+      ry: interp(5),
+      rz: interp(6),
+    };
+  }
+
+  // =========================================================================
+  // 3. EXACT SCRIPTED BOTTOM-SCREEN 3D MASCOT & ORBITAL OBJECTS
+  //    Coordinates in 1080x1080 main-screen space.
+  //    0.00s..17.13s matches every single entrance, trajectory, spin & exit
+  //    measured from the reference video. After 17.13s, staggered prime-period
+  //    waves continue organically so it never looks like a rigid loop.
+  // =========================================================================
+
+  // Helper: convert 614x608 bottom crop coords -> 1080x1080 main coords
+  const bx = (cx) => (cx - 305) * K_BOT + 540;
+  const by = (cy) => (cy - 304) * K_BOT + 540;
+
+  // Scripted mascots: [t, x1080, y1080, scale, rotX, rotY, rotZ]
+  const MASCOT_TRACKS = [
+    // 1. Pink Tap Ring exiting top-right at t=0.0..0.8s (and returns naturally on 23s cycle)
+    {
+      type: 'tapRingPink',
+      period: 23.0,
+      wps: [
+        [-0.8, bx(450), by(115), 0.92, 1.35, -0.4, -0.30],
+        [ 0.0, bx(488), by( 92), 0.95, 1.42, -0.1, -0.22],
+        [ 0.5, bx(525), by( 65), 0.95, 1.45,  0.2, -0.14],
+        [ 1.1, bx(575), by( 25), 0.92, 1.48,  0.5, -0.05],
+      ]
+    },
+    // 2. Pink Tap-note Mascot (tex_tap_a): enters bottom-left at t=2.0s, drifts down-left, exits t=6.6s
+    {
+      type: 'tapPink',
+      period: 24.5,
+      wps: [
+        [1.8, bx(145), by(415), 0.98, 0.15,  0.35, -0.20],
+        [2.5, bx(132), by(455), 1.05, 0.10,  0.20, -0.14],
+        [3.5, bx(120), by(480), 1.08, 0.05,  0.00, -0.05],
+        [4.5, bx(114), by(504), 1.08, 0.02, -0.22,  0.06],
+        [5.5, bx(112), by(528), 1.04, 0.08, -0.45,  0.15],
+        [6.6, bx(110), by(565), 0.95, 0.15, -0.70,  0.25],
+      ]
+    },
+    // 3. Orange Tap-note Mascot (tex_tap_b): enters bottom-left at t=4.8s, drifts down-left, exits t=10.5s
+    {
+      type: 'tapOrange',
+      period: 26.0,
+      wps: [
+        [ 4.6, bx(190), by(435), 0.95, 0.20, -0.40,  0.22],
+        [ 5.5, bx(192), by(472), 1.04, 0.14, -0.18,  0.12],
+        [ 6.5, bx(192), by(505), 1.06, 0.08,  0.05,  0.00],
+        [ 7.5, bx(190), by(530), 1.06, 0.05,  0.28, -0.10],
+        [ 8.5, bx(182), by(550), 1.02, 0.12,  0.52, -0.18],
+        [ 9.5, bx(172), by(568), 0.98, 0.20,  0.75, -0.26],
+        [10.6, bx(160), by(598), 0.92, 0.25,  1.00, -0.35],
+      ]
+    },
+    // 4. Blue Glove Mascot (tex_bukuro_a): rises behind blonde girl t=5.8s..13.6s,
+    //    spins edge-on at t=8.5..9.5s, turns full face-on at t=11.0..12.8s, exits top at t=13.6s!
+    {
+      type: 'gloveBlue',
+      period: 27.5,
+      wps: [
+        [ 5.6, bx(295), by(205), 0.92, 0.10, -0.25, -0.28],
+        [ 6.5, bx(310), by(175), 0.98, 0.05, -0.05, -0.22],
+        [ 7.5, bx(328), by(152), 1.02, 0.02,  0.40, -0.38],
+        [ 8.5, bx(352), by(130), 1.02, 0.10,  1.25, -0.78],
+        [ 9.2, bx(362), by(118), 1.02, 0.18,  1.52, -1.25],
+        [10.0, bx(370), by(105), 1.04, 0.12,  1.10, -1.05],
+        [10.8, bx(368), by( 88), 1.06, 0.06,  0.40, -0.35],
+        [11.5, bx(362), by( 72), 1.08, 0.02,  0.00, -0.05],
+        [12.2, bx(360), by( 58), 1.08, 0.00, -0.10,  0.04],
+        [13.0, bx(356), by( 38), 1.05, 0.05, -0.25,  0.12],
+        [13.7, bx(352), by( -5), 0.98, 0.10, -0.45,  0.20],
+      ]
+    },
+    // 5. Blue/Cyan 3D Tap Ring: rises across top-center t=13.1s..15.0s
+    {
+      type: 'tapRingBlue',
+      period: 29.0,
+      wps: [
+        [13.0, bx(355), by( 88), 0.96, 1.05, -0.40, -0.45],
+        [13.5, bx(366), by( 54), 1.02, 1.15,  0.05, -0.32],
+        [14.0, bx(372), by( 30), 1.02, 1.28,  0.55, -0.18],
+        [14.6, bx(376), by(  8), 0.98, 1.38,  1.05, -0.05],
+        [15.2, bx(380), by(-25), 0.92, 1.45,  1.50,  0.05],
+      ]
+    },
+    // 6. Pink Glove Mascot (tex_bukuro_b): rises behind blonde girl's right ear t=14.8s..19.5s
+    {
+      type: 'glovePink',
+      period: 31.0,
+      wps: [
+        [14.6, bx(438), by(185), 0.92, 0.10,  0.55,  0.22],
+        [15.5, bx(432), by(148), 1.00, 0.06,  0.25,  0.18],
+        [16.2, bx(434), by(128), 1.04, 0.03,  0.05,  0.12],
+        [17.0, bx(438), by(104), 1.06, 0.00, -0.12,  0.05],
+        [18.2, bx(442), by( 65), 1.06, 0.05, -0.35, -0.08],
+        [19.6, bx(446), by( -8), 1.00, 0.12, -0.65, -0.20],
+      ]
+    },
+  ];
+
+  // Clockwise 3D orbital ring of 4 Cubes + 4 Colorful Stars (exact 30.0s revolution = 12 deg/s CW!)
+  // Calibrated to match every single top-arc & bottom-arc appearance in strip_bot_sky & strip_bot_low:
+  //   At t=2.0s: Cube #0 at top-center (angle = -90 deg = 270 deg) -> angle0 = 270 - 2.0*12 = 246 deg!
+  //   Check:
+  //     t=1.5s: 264 deg (top-left!) -> t=2.0s: 270 deg (top!) -> t=3.5s: 288 deg (top-right!)
+  //     Star #1 (+45 deg behind -> -45 deg): reaches top (270 deg) at t=5.75s (visible 5.0..7.5s!)
+  //     Cube #2 (-90 deg): reaches top at t=9.5s (visible 9.0..11.5s!)
+  //     Star #3 (-135 deg): reaches top at t=13.25s (visible 12.5..15.5s!)
+  //     Cube #4 (-180 deg): reaches top at t=17.0s (visible 16.0..17.13s!)
+  //   AND bottom arc (angle = +90 deg):
+  //     Star #5 (+135 deg): at t=0.0s is at 246-135 = 111 deg (bottom-left!), exits 0.5s!
+  //     Cube #4 (-180 deg): at t=2.0s is at 90 deg (bottom-center!), drifts right-to-left 1.5..4.0s!
+  //     Star #3 (-135 deg): at t=6.25s..8.0s drifts bottom-left!
+  //     Cube #2 (-90 deg): at t=10.5..12.0s drifts bottom-left!
+  //     Star #1 (-45 deg): at t=11.0..15.5s sweeps ENTIRE bottom arc right-to-left!
+  const ORBIT_RING_ITEMS = [
+    { kind: 'cube',  offsetDeg:    0, rxS: 1.4, ryS: 1.9, rzS: 0.7, rScale: 1.00 },
+    { kind: 'cstar', offsetDeg:  -45, rxS: 0.6, ryS: 1.6, rzS: 0.5, rScale: 0.96 },
+    { kind: 'cube',  offsetDeg:  -90, rxS: 1.6, ryS: 1.5, rzS: 0.9, rScale: 0.98 },
+    { kind: 'cstar', offsetDeg: -135, rxS: 0.5, ryS: 1.8, rzS: 0.4, rScale: 1.02 },
+    { kind: 'cube',  offsetDeg: -180, rxS: 1.5, ryS: 1.7, rzS: 0.8, rScale: 0.97 },
+    { kind: 'cstar', offsetDeg: -225, rxS: 0.7, ryS: 1.5, rzS: 0.5, rScale: 1.00 },
+    { kind: 'cube',  offsetDeg: -270, rxS: 1.3, ryS: 1.8, rzS: 0.6, rScale: 0.95 },
+    { kind: 'cstar', offsetDeg: -315, rxS: 0.5, ryS: 1.7, rzS: 0.6, rScale: 0.99 },
+  ];
+
+  // =========================================================================
+  // 4. LIGHTWEIGHT SOFTWARE 3D RENDERING HELPERS (100% file:// CORS safe!)
+  // =========================================================================
+  function rot3(x, y, z, rx, ry, rz) {
+    // Rotate Z -> X -> Y
+    let cz = Math.cos(rz), sz = Math.sin(rz);
+    let x1 = x * cz - y * sz;
+    let y1 = x * sz + y * cz;
+    let z1 = z;
+    let cx = Math.cos(rx), sx = Math.sin(rx);
+    let y2 = y1 * cx - z1 * sx;
+    let z2 = y1 * sx + z1 * cx;
+    let x2 = x1;
+    let cy = Math.cos(ry), sy = Math.sin(ry);
+    let x3 = x2 * cy + z2 * sy;
+    let z3 = -x2 * sy + z2 * cy;
+    return [x3, y2, z3];
+  }
+
+  function proj3(p, cx, cy, scale, fov = 5.5) {
+    const f = fov / (fov - p[2] * 0.35);
+    return [cx + p[0] * scale * f, cy + p[1] * scale * f, p[2], f];
+  }
+
+  // Draw an affine-mapped image slice onto a triangle (p0, p1, p2) from source UV (u0,v0)..(u2,v2)
+  function drawTexturedTri(ctx, img, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, u2, v2) {
+    const denom = (u0 * (v1 - v2) + u1 * (v2 - v0) + u2 * (v0 - v1));
+    if (Math.abs(denom) < 1e-4) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.closePath();
+    ctx.clip();
+    const m11 = (x0 * (v1 - v2) + x1 * (v2 - v0) + x2 * (v0 - v1)) / denom;
+    const m12 = (x0 * (u2 - u1) + x1 * (u0 - u2) + x2 * (u1 - u0)) / denom;
+    const m13 = (x0 * (u1 * v2 - u2 * v1) + x1 * (u2 * v0 - u0 * v2) + x2 * (u0 * v1 - u1 * v0)) / denom;
+    const m21 = (y0 * (v1 - v2) + y1 * (v2 - v0) + y2 * (v0 - v1)) / denom;
+    const m22 = (y0 * (u2 - u1) + y1 * (u0 - u2) + y2 * (u1 - u0)) / denom;
+    const m23 = (y0 * (u1 * v2 - u2 * v1) + y1 * (u2 * v0 - u0 * v2) + y2 * (u0 * v1 - u1 * v0)) / denom;
+    ctx.transform(m11, m21, m12, m22, m13, m23);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  // Draw a 3D colorful cube UV-mapped with tex_object.png (yellow, blue, red, cyan, pink, white faces)
+  const CUBE_VERTS = [
+    [-1,-1,-1], [ 1,-1,-1], [ 1, 1,-1], [-1, 1,-1],
+    [-1,-1, 1], [ 1,-1, 1], [ 1, 1, 1], [-1, 1, 1],
+  ];
+  // Each face uses vibrant glossy colors matching tex_object.png (no diagonal triangle seam!)
+  const CUBE_FACES = [
+    { idx: [4,5,6,7], color: '#1a8cff' }, // front: vivid blue
+    { idx: [1,0,3,2], color: '#ff2344' }, // back: vivid red
+    { idx: [5,1,2,6], color: '#ffeb12' }, // right: vivid yellow
+    { idx: [0,4,7,3], color: '#ffe600' }, // left: vivid yellow
+    { idx: [0,1,5,4], color: '#ff2958' }, // top: vivid crimson/pink
+    { idx: [7,6,2,3], color: '#229aff' }, // bottom: sky blue
+  ];
+
+  function draw3DCube(ctx, cx, cy, radius, rx, ry, rz) {
+    const tv = CUBE_VERTS.map(v => rot3(v[0], v[1], v[2], rx, ry, rz));
+    const pv = tv.map(p => proj3(p, cx, cy, radius));
+    const faces = [];
+    for (const f of CUBE_FACES) {
+      const a = pv[f.idx[0]], b = pv[f.idx[1]], c = pv[f.idx[2]], d = pv[f.idx[3]];
+      const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (cross > 0) continue;
+      const zAvg = (a[2] + b[2] + c[2] + d[2]) * 0.25;
+      faces.push({ f, pts: [a, b, c, d], zAvg });
+    }
+    faces.sort((u, v) => u.zAvg - v.zAvg);
+    for (const { f, pts } of faces) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      ctx.lineTo(pts[1][0], pts[1][1]);
+      ctx.lineTo(pts[2][0], pts[2][1]);
+      ctx.lineTo(pts[3][0], pts[3][1]);
+      ctx.closePath();
+      ctx.fillStyle = f.color;
+      ctx.fill();
+      ctx.strokeStyle = '#3248d8';
+      ctx.lineWidth = Math.max(2.0, radius * 0.10);
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Draw a 3D extruded 5-point colorful layered star (yellow front, blue inner star, red extruded sides, blue rim)
+  function getStarPoints2D(rOuter, rInner, n = 5) {
+    const pts = [];
+    for (let i = 0; i < n * 2; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / n;
+      const r = (i % 2 === 0) ? rOuter : rInner;
+      pts.push([Math.cos(a) * r, Math.sin(a) * r]);
+    }
+    return pts;
+  }
+  const CSTAR_OUTER = getStarPoints2D(1.0, 0.46, 5);
+  const CSTAR_INNER = getStarPoints2D(0.50, 0.23, 5);
+
+  function draw3DColorfulStar(ctx, cx, cy, radius, rx, ry, rz) {
+    const depth = 0.28;
+    const front = CSTAR_OUTER.map(p => proj3(rot3(p[0], p[1],  depth, rx, ry, rz), cx, cy, radius));
+    const back  = CSTAR_OUTER.map(p => proj3(rot3(p[0], p[1], -depth, rx, ry, rz), cx, cy, radius));
+    const innerF = CSTAR_INNER.map(p => proj3(rot3(p[0], p[1],  depth + 0.02, rx, ry, rz), cx, cy, radius));
+    const innerB = CSTAR_INNER.map(p => proj3(rot3(p[0], p[1], -depth - 0.02, rx, ry, rz), cx, cy, radius));
+    // Normal Z of front face
+    const nF = rot3(0, 0, 1, rx, ry, rz)[2];
+
+    const drawPoly = (pts, fill, stroke, lw) => {
+      ctx.beginPath();
+      pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      ctx.closePath();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.lineJoin = 'round'; ctx.stroke(); }
+    };
+
+    const drawSides = () => {
+      const quads = [];
+      for (let i = 0; i < 10; i++) {
+        const j = (i + 1) % 10;
+        const zAvg = (front[i][2] + front[j][2] + back[j][2] + back[i][2]) * 0.25;
+        quads.push({ i, j, zAvg });
+      }
+      quads.sort((a, b) => a.zAvg - b.zAvg);
+      for (const { i, j } of quads) {
+        drawPoly([front[i], front[j], back[j], back[i]], (i % 2 === 0) ? '#ff1f4a' : '#e61542', '#3a22cc', Math.max(1.2, radius * 0.055));
+      }
+    };
+
+    if (nF >= 0) {
+      drawPoly(back, '#ff264a', '#2f35d8', Math.max(2.0, radius * 0.09));
+      drawSides();
+      drawPoly(front, '#ffee1c', '#2f45e8', Math.max(2.2, radius * 0.09));
+      drawPoly(innerF, '#1a9dff', null, 0);
+    } else {
+      drawPoly(front, '#ff264a', '#2f35d8', Math.max(2.0, radius * 0.09));
+      drawSides();
+      drawPoly(back, '#ffee1c', '#2f45e8', Math.max(2.2, radius * 0.09));
+      drawPoly(innerB, '#1a9dff', null, 0);
+    }
+  }
+
+  // Draw a 3D rounded yellow ':3' star (bottom-right of top screen, UV-mapped with tex_slide_a.png)
+  function draw3DYellowStar(ctx, cx, cy, radius, rx, ry, rz, withFace = true) {
+    // Smooth rounded star silhouette sampled at 40 points
+    const N = 40;
+    const pts2 = [];
+    for (let i = 0; i < N; i++) {
+      const a = -Math.PI / 2 + (i / N) * Math.PI * 2;
+      const r = 0.78 + 0.27 * Math.cos(5 * (a + Math.PI / 2));
+      pts2.push([Math.cos(a) * r, Math.sin(a) * r]);
+    }
+    const depth = 0.22;
+    const front = pts2.map(p => proj3(rot3(p[0], p[1],  depth, rx, ry, rz), cx, cy, radius));
+    const back  = pts2.map(p => proj3(rot3(p[0], p[1], -depth, rx, ry, rz), cx, cy, radius));
+    const nF = rot3(0, 0, 1, rx, ry, rz)[2];
+
+    const trace = (pts) => {
+      ctx.beginPath();
+      pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      ctx.closePath();
+    };
+
+    const drawThickness = () => {
+      for (let i = 0; i < N; i++) {
+        const j = (i + 1) % N;
+        ctx.beginPath();
+        ctx.moveTo(front[i][0], front[i][1]);
+        ctx.lineTo(front[j][0], front[j][1]);
+        ctx.lineTo(back[j][0], back[j][1]);
+        ctx.lineTo(back[i][0], back[i][1]);
+        ctx.closePath();
+        ctx.fillStyle = '#efc000';
+        ctx.fill();
+      }
+    };
+
+    const frontFace = (nF >= 0) ? front : back;
+    const backFace  = (nF >= 0) ? back  : front;
+    const zFace     = (nF >= 0) ? depth : -depth;
+
+    // Back cap
+    trace(backFace);
+    ctx.fillStyle = '#f2c800';
+    ctx.fill();
+    // Side rim
+    drawThickness();
+    // Front cap with soft shading
+    trace(frontFace);
+    const g = ctx.createRadialGradient(cx - radius * 0.2, cy - radius * 0.25, radius * 0.1, cx, cy, radius * 1.15);
+    g.addColorStop(0, '#fff75e');
+    g.addColorStop(0.7, '#ffe71c');
+    g.addColorStop(1, '#f3c600');
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    // Map tex_slide_a.png ':3' face onto the visible front face!
+    if (withFace && Math.abs(nF) > 0.25 && IMG.texSlideA && IMG.texSlideA.naturalWidth) {
+      const fSize = 0.48;
+      const p0 = proj3(rot3(-fSize, -fSize, zFace + (nF >= 0 ? 0.01 : -0.01), rx, ry, rz), cx, cy, radius);
+      const p1 = proj3(rot3( fSize, -fSize, zFace + (nF >= 0 ? 0.01 : -0.01), rx, ry, rz), cx, cy, radius);
+      const p2 = proj3(rot3( fSize,  fSize, zFace + (nF >= 0 ? 0.01 : -0.01), rx, ry, rz), cx, cy, radius);
+      const p3 = proj3(rot3(-fSize,  fSize, zFace + (nF >= 0 ? 0.01 : -0.01), rx, ry, rz), cx, cy, radius);
+      const tex = IMG.texSlideA;
+      const W = tex.naturalWidth, H = tex.naturalHeight;
+      // Crop center of tex_slide_a where the cute face lives
+      const u0 = W * 0.26, u1 = W * 0.74, v0 = H * 0.26, v1 = H * 0.74;
+      ctx.save();
+      trace(frontFace);
+      ctx.clip();
+      drawTexturedTri(ctx, tex, p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], u0, v0, u1, v0, u1, v1);
+      drawTexturedTri(ctx, tex, p0[0], p0[1], p2[0], p2[1], p3[0], p3[1], u0, v0, u1, v1, u0, v1);
+      ctx.restore();
+    }
+  }
+
+  // Draw 3D Milk Bottle (top-left of top screen, rotating cylinder UV-mapped with tex_gyunyubin.png!)
+  function draw3DMilkBottle(ctx, cx, cy, scale, spinY, tiltZ) {
+    // Cylindrical profile rings: [y, radius, kind] (y down)
+    const SEGS = 18;
+    const rings = [
+      [-1.08, 0.42, 'cap'],
+      [-0.86, 0.44, 'cap'],
+      [-0.82, 0.40, 'neck'],
+      [-0.50, 0.56, 'neck'],
+      [-0.45, 0.58, 'body'],
+      [ 0.85, 0.58, 'body'],
+      [ 0.96, 0.48, 'base'],
+    ];
+    const rx = 0.20; // slight downward perspective look
+    const ringPts = rings.map(([ry, rad]) => {
+      const pts = [];
+      for (let i = 0; i <= SEGS; i++) {
+        const a = spinY + (i / SEGS) * Math.PI * 2;
+        const p = rot3(Math.cos(a) * rad, ry, Math.sin(a) * rad, rx, 0, tiltZ);
+        pts.push(proj3(p, cx, cy, scale));
+      }
+      return pts;
+    });
+
+    const tex = IMG.texMilk;
+    const W = tex ? tex.naturalWidth : 0;
+    const H = tex ? tex.naturalHeight : 0;
+
+    // Draw cylinder strips back-to-front
+    for (let r = 0; r < rings.length - 1; r++) {
+      const kind = rings[r][2];
+      const quads = [];
+      for (let i = 0; i < SEGS; i++) {
+        const a = ringPts[r][i], b = ringPts[r][i + 1];
+        const c = ringPts[r + 1][i + 1], d = ringPts[r + 1][i];
+        const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if (cross > 0) continue; // backface
+        const zAvg = (a[2] + b[2] + c[2] + d[2]) * 0.25;
+        quads.push({ i, a, b, c, d, zAvg });
+      }
+      quads.sort((u, v) => u.zAvg - v.zAvg);
+      for (const q of quads) {
+        const shade = Math.max(0.84, Math.min(1.0, 0.90 + 0.14 * q.zAvg));
+        if (kind === 'body' && tex && W) {
+          // Map tex_gyunyubin.png cow label (located in top half of tex_gyunyubin.png: v=0.06..0.55)
+          const u0 = (q.i / SEGS) * W;
+          const u1 = ((q.i + 1) / SEGS) * W;
+          const v0 = H * 0.08, v1 = H * 0.72;
+          drawTexturedTri(ctx, tex, q.a[0], q.a[1], q.b[0], q.b[1], q.c[0], q.c[1], u0, v0, u1, v0, u1, v1);
+          drawTexturedTri(ctx, tex, q.a[0], q.a[1], q.c[0], q.c[1], q.d[0], q.d[1], u0, v0, u1, v1, u0, v1);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(q.a[0], q.a[1]);
+          ctx.lineTo(q.b[0], q.b[1]);
+          ctx.lineTo(q.c[0], q.c[1]);
+          ctx.lineTo(q.d[0], q.d[1]);
+          ctx.closePath();
+          if (kind === 'neck') {
+            ctx.fillStyle = `rgb(${Math.round(165*shade)},${Math.round(220*shade)},${Math.round(252*shade)})`;
+          } else {
+            const v = Math.round(248 * shade);
+            ctx.fillStyle = `rgb(${v},${v},${Math.min(255, v + 3)})`;
+          }
+          ctx.fill();
+        }
+      }
+    }
+    // Top cap ellipse
+    const capPts = ringPts[0];
+    ctx.beginPath();
+    capPts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(180,200,220,0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Draw 3D Pad-kun (centerpiece of top screen, using tex_padkun_face_00/01.png!)
+  function drawPadkun(ctx, pose) {
+    const { cx, cy, roll, scaleY, blink } = pose;
+    // Pad-kun outer body dimensions in 1080x450 space: ~496 x 312
+    const W = 496, H = 312 * scaleY;
+    const hw = W / 2, hh = H / 2;
+    const rad = 54;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(roll);
+
+    // Bright pastel-white glow halo beneath & around Pad-kun (matching reference)
+    const halo = ctx.createRadialGradient(0, 42, 60, 0, 42, 340);
+    halo.addColorStop(0, 'rgba(255,255,255,0.82)');
+    halo.addColorStop(0.5, 'rgba(255,230,244,0.38)');
+    halo.addColorStop(1, 'rgba(255,180,220,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.ellipse(0, 42, 340, 210, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Top-right vertical antenna (reaches top edge cleanly)
+    ctx.fillStyle = '#25506d';
+    ctx.beginPath();
+    ctx.roundRect(hw - 78, -hh - 140, 17, 148, 6);
+    ctx.fill();
+    ctx.fillStyle = '#48e6ff';
+    ctx.fillRect(hw - 79, -hh - 28, 19, 9);
+
+    // Two little bottom feet
+    ctx.fillStyle = '#244d69';
+    ctx.beginPath();
+    ctx.ellipse(-hw + 76, hh + 6, 17, 15, 0, 0, Math.PI * 2);
+    ctx.ellipse( hw - 76, hh + 6, 17, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Top-left small nub
+    ctx.beginPath();
+    ctx.ellipse(-hw + 82, -hh - 3, 20, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer dark teal rounded bezel
+    ctx.fillStyle = '#275573';
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, W, H, rad);
+    ctx.fill();
+
+    // Inner pink screen
+    const pad = 17;
+    const iw = W - pad * 2, ih = H - pad * 2;
+    const faceImg = blink ? IMG.padFaceShut : IMG.padFaceOpen;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(-iw / 2, -ih / 2, iw, ih, rad - 13);
+    ctx.clip();
+    const sg = ctx.createRadialGradient(0, -10, 20, 0, 10, iw * 0.65);
+    sg.addColorStop(0, '#ffd4e2');
+    sg.addColorStop(1, '#fcb8cd');
+    ctx.fillStyle = sg;
+    ctx.fillRect(-iw / 2, -ih / 2, iw, ih);
+    // Draw actual tex_padkun_face_00/01.png scaled cleanly so eyes & mouth match reference size
+    if (faceImg && faceImg.naturalWidth) {
+      ctx.drawImage(faceImg, -iw * 0.54, -ih * 0.54, iw * 1.08, ih * 1.08);
+    }
+    ctx.restore();
+
+    // Top center dark-teal trapezoid notch
+    ctx.fillStyle = '#275573';
+    ctx.beginPath();
+    ctx.moveTo(-114, -hh + 12);
+    ctx.lineTo( 114, -hh + 12);
+    ctx.lineTo(  98, -hh + 42);
+    ctx.lineTo( -98, -hh + 42);
+    ctx.closePath();
+    ctx.fill();
+
+    // Left & Right side handle bezels with cyan glowing LED bars
+    for (const dir of [-1, 1]) {
+      ctx.save();
+      ctx.scale(dir, 1);
+      ctx.fillStyle = '#275573';
+      ctx.beginPath();
+      ctx.moveTo(hw - 16, -hh + 62);
+      ctx.lineTo(hw + 7,  -hh + 78);
+      ctx.lineTo(hw + 7,   hh - 78);
+      ctx.lineTo(hw - 16,  hh - 62);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#4af6ff';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hw - 10, -hh + 70);
+      ctx.lineTo(hw,      -hh + 82);
+      ctx.lineTo(hw,       hh - 82);
+      ctx.lineTo(hw - 10,  hh - 70);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Bottom-left headset microphone arm + round mic tip
+    ctx.strokeStyle = '#25506d';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-hw + 12, hh - 74);
+    ctx.lineTo(-hw + 44, hh - 56);
+    ctx.lineTo(-hw + 114, hh - 56);
+    ctx.stroke();
+    ctx.fillStyle = '#25506d';
+    ctx.beginPath();
+    ctx.ellipse(-hw + 118, hh - 56, 13, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Draw 3D Tap-note Mascot (pink tex_tap_a / orange tex_tap_b: cute 3D donut with stubby arms & ':3' face!)
+  function draw3DTapMascot(ctx, cx, cy, scale, rx, ry, rz, isOrange) {
+    const baseR = 54 * scale;
+    const cosY = Math.cos(ry), sinY = Math.sin(ry);
+    const squeezeX = Math.max(0.22, Math.abs(cosY));
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rz);
+
+    const bodyCol  = isOrange ? '#ff5c1a' : '#ff66b2';
+    const sideCol  = isOrange ? '#d93d08' : '#d63e8c';
+    const rimCol   = isOrange ? '#ff9955' : '#ffa3d0';
+    const texImg   = isOrange ? IMG.texTapB : IMG.texTapA;
+
+    // 3D thickness offset
+    const dx = -sinY * 14 * scale;
+    ctx.save();
+    ctx.scale(squeezeX, 1);
+
+    // Back/side 3D extruded body + arms
+    const drawDonutBody = (ox, oy, fill, stroke) => {
+      ctx.save();
+      ctx.translate(ox, oy);
+      // Two cute stubby arms on left & right
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.ellipse(-baseR * 1.04, -baseR * 0.25, baseR * 0.34, baseR * 0.22, -0.5, 0, Math.PI * 2);
+      ctx.ellipse( baseR * 1.04,  baseR * 0.15, baseR * 0.34, baseR * 0.22,  0.4, 0, Math.PI * 2);
+      ctx.fill();
+      // Outer ring with center hole (evenodd!)
+      ctx.beginPath();
+      ctx.arc(0, 0, baseR, 0, Math.PI * 2);
+      ctx.arc(0, 0, baseR * 0.34, 0, Math.PI * 2, true);
+      ctx.fill('evenodd');
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 3 * scale;
+        ctx.beginPath();
+        ctx.arc(0, 0, baseR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, baseR * 0.34, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    drawDonutBody(dx, 4 * scale, sideCol, null);
+    drawDonutBody(0, 0, bodyCol, rimCol);
+
+    // Subtle texture tint from tex_tap_a / tex_tap_b
+    if (texImg && texImg.naturalWidth) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, baseR * 0.96, 0, Math.PI * 2);
+      ctx.arc(0, 0, baseR * 0.36, 0, Math.PI * 2, true);
+      ctx.clip('evenodd');
+      ctx.globalAlpha = 0.28;
+      ctx.drawImage(texImg, -baseR, -baseR, baseR * 2, baseR * 2);
+      ctx.restore();
+    }
+
+    // Cute ':3' face on upper-right of the donut ring (matches zoom_drifting_objects.png!)
+    if (cosY > -0.1) {
+      ctx.fillStyle = '#24182a';
+      const fx = baseR * 0.14, fy = -baseR * 0.56;
+      ctx.beginPath();
+      ctx.arc(fx - 12 * scale, fy, 3.6 * scale, 0, Math.PI * 2);
+      ctx.arc(fx + 12 * scale, fy, 3.6 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#24182a';
+      ctx.lineWidth = 2.6 * scale;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(fx - 7 * scale, fy + 6 * scale);
+      ctx.quadraticCurveTo(fx - 3 * scale, fy + 11 * scale, fx, fy + 6 * scale);
+      ctx.quadraticCurveTo(fx + 3 * scale, fy + 11 * scale, fx + 7 * scale, fy + 6 * scale);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // Draw 3D Lineless Glove Mascot (blue tex_bukuro_a / pink tex_bukuro_b matching Unity 3D mesh!)
+  function draw3DGloveMascot(ctx, cx, cy, scale, rx, ry, rz, isPink) {
+    const cosY = Math.cos(ry), sinY = Math.sin(ry);
+    const squeezeX = Math.max(0.18, Math.abs(cosY));
+    const s = scale * 1.06;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rz);
+
+    const bodyCol  = isPink ? '#f79ad4' : '#32d4f4';
+    const sideCol  = isPink ? '#d474c0' : '#249ad4';
+    const rimCol   = isPink ? '#ffbfeb' : '#8cecff';
+    const cuffCol  = isPink ? '#8ad8ff' : '#c69cff';
+
+    const drawGloveSilhouette = (ox, oy, fill, stroke) => {
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.fillStyle = fill;
+      // 4 upright fingers
+      const fingers = [
+        [-30 * s, -54 * s, 16 * s, 50 * s, -0.08],
+        [-11 * s, -62 * s, 17 * s, 58 * s, -0.02],
+        [  9 * s, -60 * s, 17 * s, 56 * s,  0.03],
+        [ 28 * s, -48 * s, 15 * s, 46 * s,  0.10],
+      ];
+      for (const [fx, fy, fw, fh, fa] of fingers) {
+        ctx.save();
+        ctx.translate(fx, fy);
+        ctx.rotate(fa);
+        ctx.beginPath();
+        ctx.roundRect(-fw / 2, 0, fw, fh, fw * 0.5);
+        ctx.fill();
+        ctx.restore();
+      }
+      // Thumb sticking out on left
+      ctx.save();
+      ctx.translate(-39 * s, -6 * s);
+      ctx.rotate(-0.62);
+      ctx.beginPath();
+      ctx.roundRect(-8 * s, -22 * s, 16 * s, 36 * s, 8 * s);
+      ctx.fill();
+      ctx.restore();
+      // Palm body
+      ctx.beginPath();
+      ctx.roundRect(-38 * s, -16 * s, 76 * s, 60 * s, 28 * s);
+      ctx.fill();
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 2.5 * s;
+        ctx.stroke();
+      }
+      // Two cute little dangling cuffs/legs at bottom
+      ctx.fillStyle = cuffCol;
+      ctx.beginPath();
+      ctx.roundRect(-20 * s, 40 * s, 14 * s, 18 * s, 6 * s);
+      ctx.roundRect(  6 * s, 40 * s, 14 * s, 18 * s, 6 * s);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const dx = -sinY * 14 * s;
+    ctx.save();
+    ctx.scale(squeezeX, 1);
+    drawGloveSilhouette(dx, 3 * s, sideCol, null);
+    drawGloveSilhouette(0, 0, bodyCol, rimCol);
+
+    // Cute white circular face with ':3' on the palm (when facing camera!)
+    if (cosY >= -0.15) {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(0, 14 * s, 24 * s, 20 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Eyes & mouth
+      ctx.fillStyle = '#25283a';
+      ctx.beginPath();
+      ctx.arc(-8 * s, 13 * s, 2.8 * s, 0, Math.PI * 2);
+      ctx.arc( 8 * s, 13 * s, 2.8 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#25283a';
+      ctx.lineWidth = 2.0 * s;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-4 * s, 18 * s);
+      ctx.quadraticCurveTo(0, 22 * s, 4 * s, 18 * s);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // Draw 3D Tap Button Ring (blue/pink tumbling maimai ring)
+  function draw3DTapRing(ctx, cx, cy, scale, rx, ry, rz, isPink) {
+    const R = 42 * scale;
+    const tilt = Math.max(0.24, Math.abs(Math.cos(rx)));
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rz);
+    const colMain = isPink ? '#ff9ee0' : '#40d6ff';
+    const colSide = isPink ? '#b855d8' : '#2a7ae8';
+    // Side depth
+    ctx.save();
+    ctx.translate(0, 7 * scale);
+    ctx.scale(1, tilt);
+    ctx.strokeStyle = colSide;
+    ctx.lineWidth = 17 * scale;
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    // Top face
+    ctx.save();
+    ctx.scale(1, tilt);
+    ctx.strokeStyle = colMain;
+    ctx.lineWidth = 14 * scale;
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 3 * scale;
+    ctx.beginPath();
+    ctx.arc(0, 0, R - 2 * scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 5. RISING DIGITAL STRIPS (UI_CMN_BG_dgob_00..05) & ORBITAL COMET STREAKS
+  // =========================================================================
+  // Top screen rising dgob strips (10.0s cycle, left & right columns)
+  const TOP_DGOB = [
+    { img: 'dgob0', x: 148, speed: 62, phase: 0.0, scale: 0.44, alpha: 0.72 },
+    { img: 'dgob3', x:  92, speed: 54, phase: 2.5, scale: 0.40, alpha: 0.60 },
+    { img: 'dgob2', x: 120, speed: 50, phase: 5.5, scale: 0.42, alpha: 0.62 },
+    { img: 'dgob1', x: 170, speed: 58, phase: 7.5, scale: 0.40, alpha: 0.55 },
+    { img: 'dgob2', x: 928, speed: 60, phase: 1.0, scale: 0.44, alpha: 0.72 },
+    { img: 'dgob0', x: 972, speed: 54, phase: 4.0, scale: 0.42, alpha: 0.68 },
+    { img: 'dgob4', x: 890, speed: 52, phase: 6.5, scale: 0.40, alpha: 0.58 },
+    { img: 'dgob5', x: 952, speed: 58, phase: 8.5, scale: 0.40, alpha: 0.55 },
+  ];
+
+  // Bottom screen rising dgob strips (spread across background behind characters)
+  const BOT_DGOB = [
+    { img: 'dgob0', x: 145, speed: 75, period: 10.0, phase: 0.5, scale: 0.62, alpha: 0.58 },
+    { img: 'dgob2', x: 255, speed: 68, period: 11.5, phase: 3.0, scale: 0.58, alpha: 0.50 },
+    { img: 'dgob1', x: 825, speed: 72, period: 10.5, phase: 1.8, scale: 0.60, alpha: 0.52 },
+    { img: 'dgob0', x: 930, speed: 78, period: 12.0, phase: 5.2, scale: 0.64, alpha: 0.58 },
+    { img: 'dgob3', x: 195, speed: 64, period: 13.0, phase: 7.0, scale: 0.54, alpha: 0.50 },
+    { img: 'dgob5', x: 880, speed: 66, period: 12.5, phase: 4.2, scale: 0.54, alpha: 0.50 },
+    { img: 'dgob4', x: 540, speed: 60, period: 14.0, phase: 8.5, scale: 0.52, alpha: 0.42 },
+  ];
+
+  // Bottom screen orbital comet streaks (exact 6.000s cycle: cyan@0.0s, yellow@1.0s, magenta@1.5s!)
+  const COMET_EVENTS = [
+    { phase: 0.00, dur: 1.15, color: '#22c8ff', cx: 560, cy: 235, rx: 140, ry: 55, a0: -2.4, a1: -0.9, dotR: 12 },
+    { phase: 0.90, dur: 1.15, color: '#ffe840', cx: 530, cy: 280, rx: 230, ry: 75, a0: -2.55, a1: -1.15, dotR: 9 },
+    { phase: 1.45, dur: 1.15, color: '#ff347a', cx: 560, cy: 265, rx: 210, ry: 65, a0: -0.65, a1: -2.15, dotR: 9 },
+    { phase: 3.70, dur: 1.10, color: '#45e5ff', cx: 540, cy: 845, rx: 240, ry: 65, a0:  0.60, a1:  2.20, dotR: 9 },
+  ];
+
+  function drawCometStreaks(ctx, t) {
+    const tm = ((t % 6.0) + 6.0) % 6.0;
+    for (const ev of COMET_EVENTS) {
+      let dt = tm - ev.phase;
+      if (dt < 0) dt += 6.0;
+      if (dt < 0 || dt > ev.dur) continue;
+      const u = dt / ev.dur; // 0..1
+      const alpha = (u < 0.15) ? (u / 0.15) : (u > 0.72 ? (1 - u) / 0.28 : 1);
+      const headA = ev.a0 + (ev.a1 - ev.a0) * u;
+      const tailU = Math.max(0, u - 0.45);
+      const tailA = ev.a0 + (ev.a1 - ev.a0) * tailU;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.92;
+      // Glowing arc trail
+      const steps = 18;
+      for (let i = 0; i < steps; i++) {
+        const f0 = i / steps, f1 = (i + 1) / steps;
+        const aa0 = tailA + (headA - tailA) * f0;
+        const aa1 = tailA + (headA - tailA) * f1;
+        ctx.strokeStyle = ev.color;
+        ctx.lineWidth = Math.max(1.5, f1 * 6.5);
+        ctx.globalAlpha = alpha * f1 * 0.85;
+        ctx.beginPath();
+        ctx.moveTo(ev.cx + Math.cos(aa0) * ev.rx, ev.cy + Math.sin(aa0) * ev.ry);
+        ctx.lineTo(ev.cx + Math.cos(aa1) * ev.rx, ev.cy + Math.sin(aa1) * ev.ry);
+        ctx.stroke();
+      }
+      // Glowing dot head
+      const hx = ev.cx + Math.cos(headA) * ev.rx;
+      const hy = ev.cy + Math.sin(headA) * ev.ry;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = ev.color;
+      ctx.shadowColor = ev.color;
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(hx, hy, ev.dotR * (0.7 + 0.3 * Math.sin(u * Math.PI)), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 6. 9-SLICE HELPER FOR UI_CMN_InfoBase_02 ("请按按键" ribbon banner)
+  // =========================================================================
+  function drawInfoBase9Slice(ctx, img, x, y, w, h) {
+    if (!img || !img.naturalWidth) return;
+    const sw = img.naturalWidth, sh = img.naturalHeight;
+    const cap = 72; // left & right chevron cap width in source sprite (293x94)
+    const dstCap = cap * (h / sh);
+    // Left chevron
+    ctx.drawImage(img, 0, 0, cap, sh, x, y, dstCap, h);
+    // Center stretch
+    ctx.drawImage(img, cap, 0, sw - cap * 2, sh, x + dstCap - 1, y, w - dstCap * 2 + 2, h);
+    // Right chevron
+    ctx.drawImage(img, sw - cap, 0, cap, sh, x + w - dstCap, y, dstCap, h);
+  }
+
+  // =========================================================================
+  // 7. RENDER TOP SCREEN (副屏: 1080 × 450 at y = 0..450)
+  // =========================================================================
+  function renderTopScreen(ctx, t) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, 1080, 450);
+    ctx.clip();
+
+    // 7.1 Pink radial gradient background
+    if (IMG.bgPink && IMG.bgPink.naturalWidth) {
+      ctx.drawImage(IMG.bgPink, -40, -180, 1160, 810);
+    } else {
+      ctx.fillStyle = '#ff44b8';
+      ctx.fillRect(0, 0, 1080, 450);
+    }
+
+    // 7.2 Curved 3D perspective grid (UI_CMN_BG_grid_00_1)
+    if (IMG.gridSub && IMG.gridSub.naturalWidth) {
+      ctx.save();
+      ctx.globalAlpha = 0.24;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.drawImage(IMG.gridSub, -8, -26, 1096, 502);
+      ctx.restore();
+    }
+
+    // 7.3 Rising digital pixel & star-chevron strips (10.0s cycle)
+    for (const d of TOP_DGOB) {
+      const im = IMG[d.img];
+      if (!im || !im.naturalWidth) continue;
+      const cycle = 10.0;
+      const u = (((t + d.phase) % cycle) + cycle) % cycle / cycle;
+      const dh = im.naturalHeight * d.scale;
+      const dw = im.naturalWidth * d.scale;
+      const y = 480 - u * (480 + dh * 0.85);
+      const a = d.alpha * Math.sin(u * Math.PI);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.drawImage(im, d.x - dw / 2, y, dw, dh);
+      ctx.restore();
+    }
+
+    // 7.4 Wavy organic blobs around edges (left lime, bottom-left white, right sky-blue + right outer white)
+    const breathe = Math.sin(t * Math.PI * 0.4) * 5;
+    if (IMG.obLime0 && IMG.obLime0.naturalWidth) {
+      ctx.save();
+      ctx.translate(22 + breathe * 0.4, 235);
+      ctx.rotate(Math.PI / 2);
+      ctx.drawImage(IMG.obLime0, -240, -56, 480, 96);
+      ctx.restore();
+    }
+    if (IMG.obWhite0 && IMG.obWhite0.naturalWidth) {
+      ctx.save();
+      ctx.translate(155, 434 + breathe * 0.3);
+      ctx.rotate(0.14);
+      ctx.drawImage(IMG.obWhite0, -230, -55, 460, 102);
+      ctx.restore();
+    }
+    if (IMG.obBlue0 && IMG.obBlue0.naturalWidth) {
+      ctx.save();
+      ctx.translate(1038 - breathe * 0.4, 195);
+      ctx.rotate(-Math.PI / 2);
+      ctx.drawImage(IMG.obBlue0, -260, -58, 520, 106);
+      ctx.restore();
+    }
+    if (IMG.obWhite0 && IMG.obWhite0.naturalWidth) {
+      ctx.save();
+      ctx.translate(1072 - breathe * 0.25, 165);
+      ctx.rotate(-Math.PI / 2);
+      ctx.drawImage(IMG.obWhite0, -240, -48, 480, 96);
+      ctx.restore();
+    }
+
+    // 7.5 Top-left & bottom-right diagonal pink corner frames with TRUE two-layer tapered gradient bevel!
+    //     Just like the bottom hexagon: inner gradient strip tilted slightly + gentle breathing,
+    //     masked on the outside by the crisp solid magenta corner triangle (thin at left end ~11px -> thick at right end ~26px!)
+    const drawCornerBar = (x0, y0, x1, y1, cornerX, cornerY, gradImg, flipX, innerSide, rockSign) => {
+      const dx = x1 - x0, dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+      // Subtle 10s breathing tilt matching top_bars_ruler.png
+      const subTilt = (2.1 + 0.55 * Math.sin(2 * Math.PI * t / 10.0)) * rockSign * Math.PI / 180;
+      // 1) Draw wide inner gradient trapezoid slightly tilted behind the outer magenta wedge
+      ctx.save();
+      ctx.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+      ctx.rotate(ang + subTilt);
+      if (gradImg && gradImg.naturalWidth) {
+        const sw = gradImg.naturalWidth, sh = gradImg.naturalHeight;
+        const padX = 76;
+        const stripW = len + 90;
+        const stripH = 80;
+        if (flipX) ctx.scale(-1, 1);
+        // innerSide = +1 means inward is +Y (top-left bar); innerSide = -1 means inward is -Y (bot-right bar)
+        const yDraw = (innerSide > 0) ? (18 - stripH) : (-18);
+        ctx.drawImage(gradImg, padX, 0, sw - padX * 2, sh, -stripW / 2, yDraw, stripW, stripH);
+      }
+      ctx.restore();
+      // 2) Draw crisp solid magenta outer corner wedge ON TOP, slicing the gradient into a tapered bevel!
+      ctx.fillStyle = '#ff2ea3';
+      ctx.beginPath();
+      ctx.moveTo(cornerX, cornerY);
+      ctx.lineTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.closePath();
+      ctx.fill();
+    };
+    // Top-left bar: thin (~11px) at left edge, thicker (~25px) toward top edge; lime-green -> silver-blue
+    drawCornerBar(0, 150, 378, 0, 0, 0, IMG.noiseB1, true, +1, +1);
+    // Bottom-right bar: thin (~11px) at bottom edge, thicker (~25px) toward right edge; lavender -> pink
+    drawCornerBar(718, 450, 1080, 272, 1080, 450, IMG.noiseA1, false, -1, -1);
+
+    // 7.6 Surrounding 3D Props (exact 10.000s cycle, sizes & spin phases calibrated to reference frames!)
+    const w10 = (t % 10.0) / 10.0 * Math.PI * 2;
+
+    // Top-left Milk Bottle (cow faces front around t=6.5..8.0s & 16.0..17.0s)
+    const milkBob = Math.sin(w10 * 2 + 0.4) * 7;
+    const milkTilt = Math.sin(w10 + 0.6) * 0.16;
+    draw3DMilkBottle(ctx, 104, 102 + milkBob, 52, -w10 + 4.30, milkTilt);
+
+    // Bottom-left 3D Colorful Cube
+    const blBob = Math.sin(w10 * 2 + 1.5) * 8;
+    draw3DCube(ctx, 154, 342 + blBob, 25, w10 * 1.0 + 0.6, w10 * 2.0 + 0.5, 0.35);
+
+    // Top-right 3D Colorful Cube
+    const trBob = Math.sin(w10 * 2 + 3.1) * 6;
+    draw3DCube(ctx, 898, 104 + trBob, 18, w10 * 1.0 + 1.2, -w10 * 2.0 + 0.9, -0.4);
+
+    // Top-left Colorful Layered 3D Star (1 rev / 10s -> edge-on at ~3s & ~8s, face-on at 0, 11, 16s!)
+    const tlsBob = Math.sin(w10 * 2 + 0.9) * 7;
+    draw3DColorfulStar(ctx, 256, 114 + tlsBob, 27, 0.18 * Math.sin(w10 * 2), w10 - 0.30, Math.sin(w10) * 0.14);
+
+    // Bottom-right Colorful Layered 3D Star (1 rev / 10s -> edge-on at ~1.0, 6.0, 11.0, 16.0s; face-on at 0.0, 3.5s!)
+    const brsBob = Math.sin(w10 * 2 + 2.4) * 7;
+    draw3DColorfulStar(ctx, 748, 392 + brsBob, 26, 0.22 * Math.cos(w10 * 2), w10 + 0.95, -0.15);
+
+    // Bottom-right Pair of Yellow ':3' Stars (1 rev / 10s -> big star edge-on at ~3.3s & ~8.3s, face-on at 0, 7, 11, 16s!)
+    const ysBob = Math.sin(w10 * 2 + 0.2) * 7;
+    draw3DYellowStar(ctx, 854, 348 - ysBob * 0.7, 26, 0.15, -w10 + 0.55, -0.12, false);
+    draw3DYellowStar(ctx, 932, 324 + ysBob, 53, 0.12, w10 - 0.45, 0.08, true);
+
+    // 7.7 Centerpiece: 3D Pad-kun driven by exact 10.000s keyframe curve!
+    drawPadkun(ctx, samplePadkun(t));
+
+    // 7.8 Top-right HUD: ALL.Net green icon + Ver.CN1.60
+    if (IMG.netOn && IMG.netOn.naturalWidth) {
+      ctx.drawImage(IMG.netOn, 1012, 22, 44, 44);
+    }
+    ctx.save();
+    ctx.font = '700 22px "Segoe UI", "Arial", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(40, 42, 56, 0.85)';
+    ctx.strokeText('Ver.CN1.60', 1058, 68);
+    ctx.fillStyle = '#e8ebf2';
+    ctx.fillText('Ver.CN1.60', 1058, 68);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 8. RENDER BOTTOM SCREEN (主屏: 1080 × 1080 circular mask at y = 840..1920)
+  // =========================================================================
+  function renderBottomScreen(ctx, t) {
+    ctx.save();
+    ctx.translate(0, 840);
+
+    // Circular maimai DX monitor clip (center 540,540 radius 538)
+    ctx.beginPath();
+    ctx.arc(540, 540, 538, 0, Math.PI * 2);
+    ctx.clip();
+
+    // 8.1 Pink radial gradient background
+    if (IMG.bgPink && IMG.bgPink.naturalWidth) {
+      ctx.drawImage(IMG.bgPink, 0, 0, 1080, 1080);
+    } else {
+      ctx.fillStyle = '#ff44b8';
+      ctx.fillRect(0, 0, 1080, 1080);
+    }
+
+    // 8.2 Curved 3D sphere grid (UI_CMN_BG_grid_00_0)
+    if (IMG.gridMain && IMG.gridMain.naturalWidth) {
+      ctx.save();
+      ctx.globalAlpha = 0.25;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.drawImage(IMG.gridMain, -8, -38, 1096, 1155);
+      ctx.restore();
+    }
+
+    // 8.3 Rising digital pixel & star-chevron strips (UI_CMN_BG_dgob_00..05)
+    for (const d of BOT_DGOB) {
+      const im = IMG[d.img];
+      if (!im || !im.naturalWidth) continue;
+      const u = (((t + d.phase) % d.period) + d.period) % d.period / d.period;
+      const dh = im.naturalHeight * d.scale;
+      const dw = im.naturalWidth * d.scale;
+      const y = 1120 - u * (1160 + dh * 0.65);
+      const a = d.alpha * Math.sin(u * Math.PI);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.drawImage(im, d.x - dw / 2, y, dw, dh);
+      ctx.restore();
+    }
+
+    // 8.4 Rotating Outer Hexagon Frame (-6.000 deg/s CCW = exact 60.000s full revolution!)
+    //     True two-layer geometry matching Unity SDGB 1.60:
+    //     (a) Inner gradient hexagon (3 x 1175x120 outob_noise_*_01 trapezoids) rotating at -6 deg/s
+    //         PLUS smooth 24s rocking tilt dTheta = +3.6 deg * cos(2pi*(t-0.5)/24) so the two ends
+    //         of every hexagon side smoothly alternate razor-thin (~3px) <-> thick (~36px)!
+    //     (b) Outer solid magenta regular hexagon cutout (apothem 472, steady -6 deg/s) ON TOP of (a),
+    //         cleanly masking the outer side of the 120px gradient trapezoids into tapered bevels!
+    //     (c) 3 wavy organic blob groups ON TOP of the alternating sides so corners blend smoothly!
+    const rotDeg = -6.0 * t;
+    const rotRad = rotDeg * Math.PI / 180;
+    const rockDeg = 3.6 * Math.cos(2 * Math.PI * (t - 0.5) / 24.0);
+    const rockRad = rockDeg * Math.PI / 180;
+    // Subtle luminous highlight wave around t = 8.0s (smooth Gaussian pulse, never flashing)
+    const tm16 = ((t % 16.0) + 16.0) % 16.0;
+    const glowPulse = Math.exp(-Math.pow((tm16 - 8.0) / 0.72, 2));
+
+    const outerApothem = 472;
+    const innerApothem = 452; // exposed mid width = 472 - 452 = 20px; ends vary ~3px <-> ~37px!
+    const outerHexR = outerApothem / Math.cos(Math.PI / 6);
+    const hexStartDeg = 69 - 30; // outer chord normals at 69, 129, 189, 249, 309, 9 deg
+
+    ctx.save();
+    ctx.translate(540, 540);
+    ctx.rotate(rotRad);
+
+    // 8.4a Inner rocking 120px-tall gradient trapezoids (noiseC1 coral->yellow, noiseA1 lavender->pink, noiseB1 silver->lime)
+    ctx.save();
+    ctx.rotate(rockRad);
+    const chordDefs = [
+      { deg:  69, img: IMG.noiseC1 }, // coral-pink -> warm pastel yellow
+      { deg: 189, img: IMG.noiseA1 }, // lavender -> pastel pink
+      { deg: 309, img: IMG.noiseB1 }, // silver-blue -> pastel lime-green
+    ];
+    for (let i = 0; i < chordDefs.length; i++) {
+      const { deg, img } = chordDefs[i];
+      if (!img || !img.naturalWidth) continue;
+      ctx.save();
+      ctx.rotate((deg + 90) * Math.PI / 180);
+      const sw = img.naturalWidth, sh = img.naturalHeight;
+      const padX = 76;
+      // Draw full-height 110px gradient strip extending outward from y = -innerApothem (outer magenta masks the outside!)
+      const stripW = 720;
+      const stripH = 110;
+      ctx.drawImage(img, padX, 0, sw - padX * 2, sh, -stripW / 2, -innerApothem - stripH, stripW, stripH);
+      if (glowPulse > 0.01) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.28 * glowPulse;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-stripW / 2, -innerApothem - stripH, stripW, stripH);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 8.4b Outer steady solid magenta regular hexagon frame ON TOP of the rocking gradient strips!
+    //      Cleanly slices the 110px trapezoids into continuously varying tapered bevels!
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, 560, 0, Math.PI * 2);
+    for (let k = 0; k < 6; k++) {
+      const a = (hexStartDeg + k * 60) * Math.PI / 180;
+      const vx = Math.cos(a) * outerHexR;
+      const vy = Math.sin(a) * outerHexR;
+      if (k === 0) ctx.moveTo(vx, vy);
+      else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#ff2ea3';
+    ctx.fill('evenodd');
+    ctx.restore();
+
+    // 8.4c Wavy organic blobs ON TOP of the alternating hexagon sides (cleanly framing & overlapping corners!)
+    const blobArcs = [
+      { deg: 249, imgA: IMG.obBlue1,  rA: 472, wA: 680, hA: 112, imgB: IMG.obWhite1, rB: 504, wB: 720, hB: 122 },
+      { deg: 129, imgA: IMG.obLime1,  rA: 474, wA: 650, hA: 114, imgB: IMG.obWhite1, rB: 506, wB: 720, hB: 122 },
+      { deg:   9, imgA: IMG.obPink1,  rA: 472, wA: 690, hA: 112, imgB: IMG.obWhite1, rB: 508, wB: 700, hB: 116 },
+    ];
+    for (const b of blobArcs) {
+      ctx.save();
+      ctx.rotate((b.deg + 90) * Math.PI / 180);
+      if (b.imgA && b.imgA.naturalWidth) {
+        ctx.drawImage(b.imgA, -b.wA / 2, -b.rA - b.hA * 0.42, b.wA, b.hA);
+      }
+      if (b.imgB && b.imgB.naturalWidth) {
+        ctx.drawImage(b.imgB, -b.wB / 2, -b.rB - b.hB * 0.42, b.wB, b.hB);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 8.5 Orbital comet streaks (exact 6.000s cycle: cyan, yellow, magenta)
+    drawCometStreaks(ctx, t);
+
+    // 8.6 Clockwise 3D Orbital Ring of 4 Cubes + 4 Colorful Stars (exact 30.0s rev = 12 deg/s CW!)
+    const orbitBaseDeg = 250.0 + t * 12.0;
+    for (let i = 0; i < ORBIT_RING_ITEMS.length; i++) {
+      const it = ORBIT_RING_ITEMS[i];
+      const ang = (orbitBaseDeg + it.offsetDeg) * Math.PI / 180;
+      const rX = 432 * it.rScale;
+      const rY = 418 * it.rScale;
+      const ox = 540 + Math.cos(ang) * rX;
+      const oy = 540 + Math.sin(ang) * rY;
+      const sc = 0.92 + 0.10 * Math.sin(ang + 0.5);
+      if (it.kind === 'cube') {
+        draw3DCube(ctx, ox, oy, 26 * sc, t * it.rxS + i, t * it.ryS + i * 0.7, t * it.rzS);
+      } else {
+        draw3DColorfulStar(ctx, ox, oy, 30 * sc, 0.25 * Math.sin(t * it.rxS + i), t * it.ryS + i, 0.2 * Math.cos(t * it.rzS));
+      }
+    }
+
+    // 8.7 Scripted Drifting 3D Mascots (Pink Tap, Orange Tap, Blue Glove, Pink Glove, 3D Tap Rings)
+    //     Drawn IN FRONT OF the outer hexagon & wavy blobs (never sliced off!)
+    for (const tr of MASCOT_TRACKS) {
+      const lt = (t <= 17.5) ? t : (t % tr.period);
+      const st = evalWaypoints(tr.wps, lt);
+      if (!st) continue;
+      if (tr.type === 'tapPink') {
+        draw3DTapMascot(ctx, st.x, st.y, st.s, st.rx, st.ry, st.rz, false);
+      } else if (tr.type === 'tapOrange') {
+        draw3DTapMascot(ctx, st.x, st.y, st.s, st.rx, st.ry, st.rz, true);
+      } else if (tr.type === 'gloveBlue') {
+        draw3DGloveMascot(ctx, st.x, st.y, st.s, st.rx, st.ry, st.rz, false);
+      } else if (tr.type === 'glovePink') {
+        draw3DGloveMascot(ctx, st.x, st.y, st.s, st.rx, st.ry, st.rz, true);
+      } else if (tr.type === 'tapRingPink') {
+        draw3DTapRing(ctx, st.x, st.y, st.s, st.rx, st.ry, st.rz, true);
+      } else if (tr.type === 'tapRingBlue') {
+        draw3DTapRing(ctx, st.x, st.y, st.s, st.rx, st.ry, st.rz, false);
+      }
+    }
+
+    // 8.8 FOREGROUND CHARACTERS & ORBITAL RINGS (Exact 8.000s choreography!)
+    const dy1 = samplePeriodic(C1_DY_8S, t, 8.0) * K_BOT;
+    const dy2 = samplePeriodic(C2_DY_8S, t, 8.0) * K_BOT;
+    const dh1 = samplePeriodic(H1_DY_8S, t, 8.0) * K_BOT;
+    const dh2 = samplePeriodic(H2_DY_8S, t, 8.0) * K_BOT;
+
+    // 8.8a Back halves of orbital rings (behind characters)
+    const orbPulse = 1 + 0.012 * Math.sin(t * Math.PI * 0.5);
+    if (IMG.c1OrbBack && IMG.c1OrbBack.naturalWidth) {
+      ctx.save();
+      ctx.translate(370, 415 + dy1 * 0.35);
+      ctx.scale(orbPulse, orbPulse);
+      ctx.drawImage(IMG.c1OrbBack, -IMG.c1OrbBack.naturalWidth / 2, -IMG.c1OrbBack.naturalHeight / 2);
+      ctx.restore();
+    }
+    if (IMG.c2OrbBack && IMG.c2OrbBack.naturalWidth) {
+      ctx.save();
+      ctx.translate(715, 425 + dy2 * 0.35);
+      ctx.scale(orbPulse, orbPulse);
+      ctx.drawImage(IMG.c2OrbBack, -IMG.c2OrbBack.naturalWidth / 2, -IMG.c2OrbBack.naturalHeight / 2);
+      ctx.restore();
+    }
+
+    // 8.8b Chara 1 (left black-haired cat-ear girl) + exact 4-frame blinking eyes!
+    const c1X = 73, c1Y = 165 + dy1;
+    if (IMG.c1Body && IMG.c1Body.naturalWidth) {
+      ctx.drawImage(IMG.c1Body, c1X, c1Y);
+      const eIdx1 = getCharaEyeFrame(t, C1_BLINK_CENTERS);
+      const eImg1 = IMG['c1Eye' + eIdx1];
+      if (eImg1 && eImg1.naturalWidth) {
+        ctx.drawImage(eImg1, c1X + 238, c1Y + 98);
+      }
+    }
+
+    // 8.8c Chara 2 (right blonde/green-braid cat-ear girl) + exact 4-frame blinking eyes!
+    const c2X = 462, c2Y = 163 + dy2;
+    if (IMG.c2Body && IMG.c2Body.naturalWidth) {
+      ctx.drawImage(IMG.c2Body, c2X, c2Y);
+      const eIdx2 = getCharaEyeFrame(t, C2_BLINK_CENTERS);
+      const eImg2 = IMG['c2Eye' + eIdx2];
+      if (eImg2 && eImg2.naturalWidth) {
+        ctx.drawImage(eImg2, c2X + 158, c2Y + 108);
+      }
+    }
+
+    // 8.8d Glowing headphone pixel rings (01_09 & 02_09) gently pulsing/rotating
+    if (IMG.c1EarRing && IMG.c1EarRing.naturalWidth) {
+      ctx.save();
+      ctx.translate(264, 288 + dy1);
+      ctx.rotate(Math.sin(t * 1.2) * 0.08);
+      ctx.globalAlpha = 0.88 + 0.12 * Math.sin(t * 3.0);
+      ctx.drawImage(IMG.c1EarRing, -IMG.c1EarRing.naturalWidth / 2, -IMG.c1EarRing.naturalHeight / 2);
+      ctx.restore();
+    }
+    if (IMG.c2EarRing && IMG.c2EarRing.naturalWidth) {
+      ctx.save();
+      ctx.translate(790, 298 + dy2);
+      ctx.rotate(-Math.sin(t * 1.2 + 0.8) * 0.08);
+      ctx.globalAlpha = 0.88 + 0.12 * Math.sin(t * 3.0 + 1.2);
+      ctx.drawImage(IMG.c2EarRing, -IMG.c2EarRing.naturalWidth / 2, -IMG.c2EarRing.naturalHeight / 2);
+      ctx.restore();
+    }
+
+    // 8.8e Front halves of orbital rings (sweeping in front of characters' waists/legs!)
+    if (IMG.c1OrbFront && IMG.c1OrbFront.naturalWidth) {
+      ctx.save();
+      ctx.translate(362, 650 + dy1 * 0.35);
+      ctx.scale(orbPulse, orbPulse);
+      ctx.drawImage(IMG.c1OrbFront, -IMG.c1OrbFront.naturalWidth / 2, -IMG.c1OrbFront.naturalHeight / 2);
+      ctx.restore();
+    }
+    if (IMG.c2OrbFront && IMG.c2OrbFront.naturalWidth) {
+      ctx.save();
+      ctx.translate(722, 642 + dy2 * 0.35);
+      ctx.scale(orbPulse, orbPulse);
+      ctx.drawImage(IMG.c2OrbFront, -IMG.c2OrbFront.naturalWidth / 2, -IMG.c2OrbFront.naturalHeight / 2);
+      ctx.restore();
+    }
+
+    // 8.8f Cat-ear Holographic Pink UI Pads (01_08 & 02_08) with exact measured H1 & H2 curves!
+    if (IMG.c1Holo && IMG.c1Holo.naturalWidth) {
+      ctx.save();
+      ctx.translate(158, 415 + dh1);
+      ctx.globalAlpha = 0.90 + 0.08 * Math.sin(t * 2.5);
+      ctx.drawImage(IMG.c1Holo, -IMG.c1Holo.naturalWidth / 2, -IMG.c1Holo.naturalHeight / 2);
+      ctx.restore();
+    }
+    if (IMG.c2Holo && IMG.c2Holo.naturalWidth) {
+      ctx.save();
+      ctx.translate(870, 497 + dh2);
+      ctx.globalAlpha = 0.90 + 0.08 * Math.sin(t * 2.5 + 1.5);
+      ctx.drawImage(IMG.c2Holo, -IMG.c2Holo.naturalWidth / 2, -IMG.c2Holo.naturalHeight / 2);
+      ctx.restore();
+    }
+
+    // 8.9 CENTER LOGO: "舞萌DX 2027" (UI_ADV_Logo_P_base_02 glow + UI_ADV_Logo_P_base_01 main)
+    const logoCx = 528, logoCy = 536;
+    const logoGlowAlpha = 0.42 + 0.28 * (0.5 + 0.5 * Math.sin(t * Math.PI * 1.0));
+    if (IMG.logoGlow && IMG.logoGlow.naturalWidth) {
+      ctx.save();
+      ctx.translate(logoCx, logoCy);
+      ctx.globalAlpha = logoGlowAlpha;
+      const gs = 1.02 + 0.025 * Math.sin(t * Math.PI * 1.0);
+      ctx.scale(gs, gs);
+      ctx.drawImage(IMG.logoGlow, -IMG.logoGlow.naturalWidth / 2, -IMG.logoGlow.naturalHeight / 2);
+      ctx.restore();
+    }
+    if (IMG.logoMain && IMG.logoMain.naturalWidth) {
+      ctx.save();
+      ctx.translate(logoCx, logoCy);
+      ctx.drawImage(IMG.logoMain, -IMG.logoMain.naturalWidth / 2, -IMG.logoMain.naturalHeight / 2);
+      ctx.restore();
+    }
+
+    // 8.10 LOWER UI OVERLAY
+    // 8.10a "请按按键" white chevron ribbon (UI_CMN_InfoBase_02 stretched 9-slice)
+    drawInfoBase9Slice(ctx, IMG.infoBase, 183, 691, 697, 89);
+    ctx.save();
+    ctx.font = '700 28px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#6c7c92';
+    ctx.fillText('请按按键', 532, 736);
+    ctx.restore();
+
+    // 8.10b Animated circular maimai button press icon (exact 0.5167s cadence!)
+    const btnCycle = 0.51667;
+    const btnPhase = (((t - 0.167) % btnCycle) + btnCycle) % btnCycle / btnCycle;
+    let btnImg = IMG.btn1;
+    if (btnPhase < 0.42) {
+      btnImg = IMG.btn2; // pressed red + orange spark!
+    } else if (btnPhase > 0.90) {
+      btnImg = IMG.btn0; // transition frame
+    }
+    if (btnImg && btnImg.naturalWidth) {
+      ctx.drawImage(btnImg, 856 - btnImg.naturalWidth / 2, 733 - btnImg.naturalHeight / 2);
+    }
+
+    // 8.10c Credit count text: "可用点数 24"
+    ctx.save();
+    ctx.font = '700 25px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.strokeText('可用点数  24', 540, 836);
+    ctx.fillStyle = '#333947';
+    ctx.fillText('可用点数  24', 540, 836);
+    ctx.restore();
+
+    // 8.10d Cyan banner: "请按 ◀ 键申请游玩" (UI_CMN_Emoney_01)
+    if (IMG.emoney && IMG.emoney.naturalWidth) {
+      ctx.drawImage(IMG.emoney, 540 - IMG.emoney.naturalWidth / 2, 912 - IMG.emoney.naturalHeight / 2);
+    }
+
+    // 8.10e SEGA / DynaComware / VOCALOID copyright text (UI_ADV_Img_LicenseText)
+    if (IMG.license && IMG.license.naturalWidth) {
+      ctx.drawImage(IMG.license, 540 - IMG.license.naturalWidth / 2, 999 - IMG.license.naturalHeight / 2);
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 9. MAIN LOOP & CONTROLS (H toggles optional HUD; Space pauses; R resets)
+  // =========================================================================
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const hud = document.getElementById('hud');
+  const btnPlay = document.getElementById('btnPlay');
+  const btnReset = document.getElementById('btnReset');
+  const scrubber = document.getElementById('scrubber');
+  const timeLabel = document.getElementById('timeLabel');
+  const loading = document.getElementById('loading');
+
+  let paused = false;
+  let simTime = 0;
+  let lastNow = 0;
+
+  // Support URL query ?t=3.5&paused=1 for frame-accurate inspection/verification
+  const params = new URLSearchParams(location.search);
+  if (params.has('t')) simTime = parseFloat(params.get('t')) || 0;
+  if (params.get('paused') === '1') paused = true;
+
+  function renderAt(t) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, 1080, 1920);
+    renderTopScreen(ctx, t);
+    renderBottomScreen(ctx, t);
+    timeLabel.textContent = t.toFixed(2) + 's';
+    if (!scrubber.matches(':active')) {
+      scrubber.value = Math.min(17.13, t % 17.13).toFixed(2);
+    }
+  }
+
+  // Expose deterministic render hook for inspection
+  window.__renderAt = (t) => { paused = true; simTime = t; renderAt(t); };
+
+  let rafId = 0;
+  function tick(now) {
+    rafId = 0;
+    if (paused) return;
+    if (!lastNow) lastNow = now;
+    const dt = Math.min(0.05, (now - lastNow) / 1000);
+    lastNow = now;
+    simTime += dt;
+    renderAt(simTime);
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function setPaused(p) {
+    paused = p;
+    btnPlay.textContent = paused ? '继续' : '暂停';
+    if (!paused && !rafId) {
+      lastNow = 0;
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  btnPlay.addEventListener('click', () => setPaused(!paused));
+  btnReset.addEventListener('click', () => {
+    simTime = 0;
+    renderAt(0);
+  });
+  scrubber.addEventListener('input', () => {
+    simTime = parseFloat(scrubber.value) || 0;
+    renderAt(simTime);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      setPaused(!paused);
+    } else if (e.code === 'KeyR') {
+      simTime = 0;
+      renderAt(0);
+    } else if (e.code === 'KeyH') {
+      hud.classList.toggle('visible');
+    }
+  });
+
+  loadAllAssets().then(() => {
+    loading.style.display = 'none';
+    renderAt(simTime);
+    if (!paused) rafId = requestAnimationFrame(tick);
+  });
+})();
+</script>
+</body>
+</html>
